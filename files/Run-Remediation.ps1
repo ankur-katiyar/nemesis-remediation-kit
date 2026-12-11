@@ -12,7 +12,7 @@
 param([switch]$Resume)
 
 $ErrorActionPreference = 'Stop'
-$KitVersion = '1.1'
+$KitVersion = '1.2'
 $Cve        = 'CVE-2026-142748 (NemesIIS) - .NET Framework / ASP.NET remote code execution'
 $MsrcUrl    = 'https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748'
 $WorkDir    = Join-Path $env:ProgramData 'NemesIIS-Remediation'
@@ -149,6 +149,22 @@ function Get-Overall($s) {
     return @('INCOMPLETE - REBOOT PENDING', 'Updates installed but the mandatory reboot has not been done. Double-click Patch-NemesIIS.cmd when you are ready to reboot.')
 }
 
+function Get-LogHtml($s) {
+    $out = ''
+    foreach ($f in @($s.LogFiles)) {
+        if (-not $f) { continue }
+        $text = '(log not available)'
+        try {
+            $fs = New-Object IO.FileStream($f, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            $sr = New-Object IO.StreamReader($fs)
+            $text = $sr.ReadToEnd(); $sr.Close()
+        } catch { }
+        $out += "<details><summary>$([System.Net.WebUtility]::HtmlEncode([IO.Path]::GetFileName([string]$f)))</summary><pre style=""white-space:pre-wrap;font-size:12px"">$([System.Net.WebUtility]::HtmlEncode($text))</pre></details>"
+    }
+    if (-not $out) { $out = '<p>No log captured.</p>' }
+    return $out
+}
+
 function Write-Report($s) {
     $enc = { param($t) [System.Net.WebUtility]::HtmlEncode([string]$t) }
     $ov = Get-Overall $s
@@ -197,6 +213,7 @@ th{background:#f6f8fa;width:230px}.muted{color:#656d76;font-size:12px}</style></
 <tr><th>Reboot still pending</th><td>$(& $enc $s.RebootPendingAfter)</td></tr>
 <tr><th>Security updates still pending</th><td>$(& $enc $s.RemainingUpdates)</td></tr>
 <tr><th>Required KBs missing</th><td>$(if ($s.MissingKbs) { & $enc (@($s.MissingKbs) -join ', ') } else { 'n/a' })</td></tr></table>
+<h2>Full log</h2>$(Get-LogHtml $s)
 <p class="muted">Remediation guidance: $MsrcUrl &middot; Kit v$KitVersion &middot; detailed log: $(& $enc $s.LogDir)</p>
 </body></html>
 "@
@@ -239,7 +256,7 @@ function Start-Round1 {
         KBs = $kbs; Before = (Get-MachineInfo); Updates = @(); Error = $null
         RebootApprovedLocal = ''; RebootRequestedUtcTicks = 0; BootAfterLocal = ''; RebootConfirmed = $false
         After = $null; RebootPendingAfter = ''; RemainingUpdates = ''; MissingKbs = @(); VerifiedLocal = ''
-        LogDir = $WorkDir
+        LogDir = $WorkDir; LogFiles = @($script:TranscriptPath)
     }
 
     Step "Machine: $name  $($ec2.InstanceId)  $($ec2.Region)"
@@ -282,26 +299,49 @@ function Start-Round1 {
                     $u = $ups[$i]
                     if (-not $u.EulaAccepted) { $u.AcceptEula() }
                     if (-not $u.IsDownloaded) {
-                        St ("DOWNLOAD|{0}/{1}|{2}" -f ($i + 1), $n, $u.Title)
+                        $tag = "{0}/{1}" -f ($i + 1), $n
+                        St ("DOWNLOAD|$tag||" + $u.Title)
                         $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
-                        $d = $session.CreateUpdateDownloader(); $d.Updates = $c; [void]$d.Download()
+                        $d = $session.CreateUpdateDownloader(); $d.Updates = $c
+                        $aj = $null
+                        try { $aj = $d.BeginDownload($null, $null, $null) } catch { $aj = $null }
+                        if ($aj) {
+                            while (-not $aj.IsCompleted) {
+                                try { St ("DOWNLOAD|$tag|" + $aj.GetProgress().PercentComplete + "|" + $u.Title) } catch { }
+                                Start-Sleep -Seconds 2
+                            }
+                            [void]$d.EndDownload($aj)
+                        } else {
+                            [void]$d.Download()
+                        }
                     }
                 }
                 $out = @()
                 for ($i = 0; $i -lt $n; $i++) {
                     $u = $ups[$i]
-                    St ("INSTALL|{0}/{1}|{2}" -f ($i + 1), $n, $u.Title)
+                    $tag = "{0}/{1}" -f ($i + 1), $n
+                    St ("INSTALL|$tag||" + $u.Title)
                     $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
                     $inst = $session.CreateUpdateInstaller(); $inst.Updates = $c
-                    $r = $inst.Install()
+                    $aj = $null
+                    try { $aj = $inst.BeginInstall($null, $null, $null) } catch { $aj = $null }
+                    if ($aj) {
+                        while (-not $aj.IsCompleted) {
+                            try { St ("INSTALL|$tag|" + $aj.GetProgress().PercentComplete + "|" + $u.Title) } catch { }
+                            Start-Sleep -Seconds 2
+                        }
+                        $r = $inst.EndInstall($aj).GetUpdateResult(0)
+                    } else {
+                        $r = $inst.Install().GetUpdateResult(0)
+                    }
                     $out += [pscustomobject]@{ KB = (@($u.KBArticleIDs) -join ','); Title = $u.Title; Result = $names[[int]$r.ResultCode] }
                 }
-                St 'DONE||'
+                St 'DONE|||'
                 $out
             }
 
             Step 'Downloading and installing (download size above; install can take 10-40 minutes)'
-            Say '   Do not close this window. Progress refreshes every 5 seconds.'
+            Say '   Do not close this window. Progress refreshes every few seconds.'
             $dlDir = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
             $folderMB = { (Get-ChildItem $dlDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB }
             $baseMB = & $folderMB
@@ -310,28 +350,34 @@ function Start-Round1 {
             while ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') {
                 $raw = ''
                 try { $raw = (Get-Content $statusFile -Raw -ErrorAction Stop).Trim() } catch { }
-                $parts = $raw -split '\|', 3
-                $phase = $parts[0]
+                $parts = @($raw -split '\|', 4) + @('', '', '', '')
+                $phase = $parts[0]; $tag = $parts[1]; $pctTxt = $parts[2]; $title = $parts[3]
                 $el = (Get-Date) - $t0
-                $line = ''
                 if ($phase -eq 'DOWNLOAD') {
-                    $got = [math]::Max(0, (& $folderMB) - $baseMB)
-                    $pct = 0; if ($totalMB -gt 0) { $pct = [math]::Min(99, [int](100 * $got / $totalMB)) }
-                    $line = "{0:hh\:mm\:ss}  Downloading {1}  {2:N0} / ~{3:N0} MB ({4}%)  {5}" -f $el, $parts[1], $got, $totalMB, $pct, $parts[2]
+                    if ($pctTxt -ne '') {
+                        $line = "{0:hh\:mm\:ss}  Downloading {1}  {2,3}%  {3}" -f $el, $tag, $pctTxt, $title
+                    } else {
+                        $got = [math]::Max(0, (& $folderMB) - $baseMB)
+                        $pct = 0; if ($totalMB -gt 0) { $pct = [math]::Min(99, [int](100 * $got / $totalMB)) }
+                        $line = "{0:hh\:mm\:ss}  Downloading {1}  {2:N0} / ~{3:N0} MB ({4}%)  {5}" -f $el, $tag, $got, $totalMB, $pct, $title
+                    }
                 } elseif ($phase -eq 'INSTALL') {
-                    $line = "{0:hh\:mm\:ss}  Installing {1}  {2}" -f $el, $parts[1], $parts[2]
+                    $p2 = 'working...'; if ($pctTxt -ne '') { $p2 = ('{0,3}%' -f $pctTxt) }
+                    $line = "{0:hh\:mm\:ss}  Installing {1}  {2}  {3}" -f $el, $tag, $p2, $title
                 } else {
                     $line = "{0:hh\:mm\:ss}  Preparing..." -f $el
                 }
-                if ($phase -ne $lastPhase -and $lastPhase) { Write-Host '' }
-                $lastPhase = $phase
+                $key = $phase + $tag
+                if ($key -ne $lastPhase -and $lastPhase) { [Console]::WriteLine() }
+                $lastPhase = $key
                 $w = 119
                 try { $w = $Host.UI.RawUI.WindowSize.Width - 1 } catch { }
                 if ($line.Length -gt $w) { $line = $line.Substring(0, $w) }
-                Write-Host ("`r" + $line.PadRight($w)) -NoNewline -ForegroundColor Gray
-                Start-Sleep -Seconds 5
+                # [Console] output stays out of the transcript/log, so the log isn't flooded
+                [Console]::Write("`r" + $line.PadRight($w))
+                Start-Sleep -Seconds 3
             }
-            Write-Host ''
+            [Console]::WriteLine()
             $list = @(Receive-Job $job -ErrorAction Stop | Select-Object KB, Title, Result)
             Remove-Job $job -Force -ErrorAction SilentlyContinue
             foreach ($r in $list) {
@@ -428,8 +474,10 @@ function Start-Round2($s) {
     if (@($s.MissingKbs).Count -gt 0) { Say ("   Missing KBs           : {0}" -f (@($s.MissingKbs) -join ', ')) 'Red' }
     $c = 'Yellow'; if ($ov[0] -eq 'COMPLETE') { $c = 'Green' }
     Say "`nSTATUS: $($ov[0]) - $($ov[1])" $c
-    Say "`nAttach this report to the ticket:" 'Cyan'
-    $p | ForEach-Object { Say "   $_" }
+    $desk = @($p | Where-Object { $_ -like ([Environment]::GetFolderPath('Desktop') + '*') })
+    Say "`nFull remediation report saved on your Desktop - attach it to the ticket:" 'Cyan'
+    if ($desk.Count -gt 0) { Say ("   " + $desk[0]) 'White'; Say ("   " + ($desk[0] -replace '\.html$', '.txt')) 'White' }
+    $p | Where-Object { $desk -notcontains $_ } | ForEach-Object { Say "   (copy) $_" }
     Move-Item $StateFile (Join-Path $WorkDir ("state-done-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))) -Force -ErrorAction SilentlyContinue
     if ($p.Count -gt 0) { try { Invoke-Item $p[0] } catch { } }
     Pause-Exit 0
@@ -444,10 +492,15 @@ if (-not (Test-Admin)) {
     Pause-Exit 1
 }
 New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
-try { Start-Transcript -Path (Join-Path $WorkDir ("log-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))) | Out-Null } catch { }
+$script:TranscriptPath = Join-Path $WorkDir ("log-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+try { Start-Transcript -Path $script:TranscriptPath | Out-Null } catch { }
 
 $state = $null
 try { $state = Load-State } catch { $state = $null }
+if ($state) {
+    if (-not ($state.PSObject.Properties.Name -contains 'LogFiles')) { $state | Add-Member -NotePropertyName LogFiles -NotePropertyValue @() }
+    $state.LogFiles = @(@($state.LogFiles) + $script:TranscriptPath)
+}
 
 if ($state -and $state.Phase -eq 'RebootRequested') {
     if ((Get-LastBootUtc).Ticks -ge ([long]$state.RebootRequestedUtcTicks - 600000000)) {
