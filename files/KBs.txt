@@ -1,0 +1,7 @@
+# OPTIONAL. Leave this file as-is to install ALL pending Security and Critical updates
+# (recommended - that includes the December 2026 .NET Framework update for NemesIIS).
+#
+# To install and verify ONLY specific updates, add their KB numbers below, one per line,
+# taken from https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748
+# for this machine's Windows version and .NET Framework version. Example:
+# KB5099999
