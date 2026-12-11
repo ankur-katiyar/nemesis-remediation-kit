@@ -12,7 +12,7 @@
 param([switch]$Resume)
 
 $ErrorActionPreference = 'Stop'
-$KitVersion = '1.2'
+$KitVersion = '1.3'
 $Cve        = 'CVE-2026-142748 (NemesIIS) - .NET Framework / ASP.NET remote code execution'
 $MsrcUrl    = 'https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748'
 $WorkDir    = Join-Path $env:ProgramData 'NemesIIS-Remediation'
@@ -140,9 +140,18 @@ function Get-Overall($s) {
         $why = @()
         if (-not $s.RebootConfirmed) { $why += 'reboot not confirmed' }
         if ($s.RebootPendingAfter) { $why += 'Windows still reports a pending reboot' }
-        if ($s.RemainingUpdates -gt 0) { $why += "$($s.RemainingUpdates) security update(s) still pending - double-click Patch-NemesIIS.cmd again" }
+        $remT = @($s.RemainingTitles | Where-Object { $_ })
+        $blocking = @($remT | Where-Object { $_ -notmatch 'Recovery Environment|Safe OS' })
+        $netPending = @($remT | Where-Object { $_ -match '\.NET Framework' })
+        if ($netPending.Count -gt 0) { $why += '.NET Framework update (the NemesIIS fix) is NOT installed' }
+        if ($blocking.Count -gt 0) { $why += "$($blocking.Count) update(s) still pending - double-click Patch-NemesIIS.cmd again" }
+        elseif (-not ($s.RemainingUpdates -is [int]) -and $s.RemainingUpdates -and $remT.Count -eq 0 -and "$($s.RemainingUpdates)" -ne '0') { $why += "could not check for remaining updates: $($s.RemainingUpdates)" }
         if ($s.MissingKbs -and @($s.MissingKbs).Count -gt 0) { $why += 'missing KB(s): ' + (@($s.MissingKbs) -join ', ') }
-        if ($why.Count -eq 0) { return @('COMPLETE', 'Updates installed, reboot completed and verified.') }
+        if ($why.Count -eq 0) {
+            $note = 'Updates installed, reboot completed and verified.'
+            if ($remT.Count -gt 0) { $note += ' Note: the Windows Recovery Environment (WinRE) update could not be installed - a known Windows issue (usually a too-small recovery partition), unrelated to NemesIIS.' }
+            return @('COMPLETE', $note)
+        }
         return @('NEEDS ATTENTION', ($why -join '; '))
     }
     if ($s.Phase -eq 'RebootRequested') { return @('IN PROGRESS', 'Reboot approved and started; verification runs after the reboot.') }
@@ -188,8 +197,8 @@ function Write-Report($s) {
     $rows = { param($h) ($h.GetEnumerator() | ForEach-Object { "<tr><th>$(& $enc $_.Key)</th><td>$(& $enc $_.Value)</td></tr>" }) -join "`n" }
     $upd = ''
     if ($s.Updates -and @($s.Updates).Count -gt 0) {
-        $upd = (@($s.Updates) | ForEach-Object { "<tr><td>$(& $enc $_.KB)</td><td>$(& $enc $_.Title)</td><td>$(& $enc $_.Result)</td></tr>" }) -join "`n"
-    } else { $upd = '<tr><td colspan="3">No applicable updates were pending (machine may already be patched).</td></tr>' }
+        $upd = (@($s.Updates) | ForEach-Object { "<tr><td>$(& $enc $_.Round)</td><td>$(& $enc $_.KB)</td><td>$(& $enc $_.Title)</td><td>$(& $enc $_.Result)</td><td>$(& $enc $_.Code)</td></tr>" }) -join "`n"
+    } else { $upd = '<tr><td colspan="5">No applicable updates were pending (machine may already be patched).</td></tr>' }
     $kbLine = 'All pending Security and Critical updates'
     if ($s.KBs -and @($s.KBs).Count -gt 0) { $kbLine = 'Only KB' + (@($s.KBs) -join ', KB') }
 
@@ -205,13 +214,13 @@ th{background:#f6f8fa;width:230px}.muted{color:#656d76;font-size:12px}</style></
 <p><span class="status">$(& $enc $ov[0])</span>&nbsp; $(& $enc $ov[1])</p>
 <h2>Summary</h2><table>$(& $rows $summary)</table>
 <h2>Updates installed</h2><div class="muted">Scope: $(& $enc $kbLine)</div>
-<table><tr><th style="width:110px">KB</th><th style="width:auto">Title</th><th style="width:150px">Result</th></tr>$upd</table>
+<table><tr><th style="width:60px">Round</th><th style="width:100px">KB</th><th style="width:auto">Title</th><th style="width:130px">Result</th><th style="width:110px">Code</th></tr>$upd</table>
 <h2>Machine before remediation</h2><table>$(& $rows (To-Hashtable $s.Before))</table>
 <h2>Machine after reboot</h2><table>$(if ($s.After) { & $rows (To-Hashtable $s.After) } else { '<tr><td>Not yet verified (reboot pending or in progress).</td></tr>' })</table>
 <h2>Verification</h2><table>
 <tr><th>Reboot confirmed</th><td>$(& $enc $s.RebootConfirmed) (last boot is after the approved reboot time)</td></tr>
 <tr><th>Reboot still pending</th><td>$(& $enc $s.RebootPendingAfter)</td></tr>
-<tr><th>Security updates still pending</th><td>$(& $enc $s.RemainingUpdates)</td></tr>
+<tr><th>Security updates still pending</th><td>$(& $enc $s.RemainingUpdates) $(if (@($s.RemainingTitles).Count -gt 0) { '<br>' + ((@($s.RemainingTitles) | ForEach-Object { & $enc $_ }) -join '<br>') })</td></tr>
 <tr><th>Required KBs missing</th><td>$(if ($s.MissingKbs) { & $enc (@($s.MissingKbs) -join ', ') } else { 'n/a' })</td></tr></table>
 <h2>Full log</h2>$(Get-LogHtml $s)
 <p class="muted">Remediation guidance: $MsrcUrl &middot; Kit v$KitVersion &middot; detailed log: $(& $enc $s.LogDir)</p>
@@ -221,7 +230,7 @@ th{background:#f6f8fa;width:230px}.muted{color:#656d76;font-size:12px}</style></
 NemesIIS remediation - $($s.InstanceName) ($($s.InstanceId), $($s.Region))
 CVE: CVE-2026-142748
 STATUS: $($ov[0]) - $($ov[1])
-Updates: $(if ($s.Updates) { (@($s.Updates) | ForEach-Object { "KB$($_.KB) [$($_.Result)]" }) -join ', ' } else { 'none pending' })
+Updates: $(if ($s.Updates) { (@($s.Updates) | ForEach-Object { "KB$($_.KB) [$($_.Result) $($_.Code)]" }) -join ', ' } else { 'none pending' })
 Reboot approved: $($s.RebootApprovedLocal)   Boot after reboot: $($s.BootAfterLocal)   Confirmed: $($s.RebootConfirmed)
 Pending reboot after: $($s.RebootPendingAfter)   Security updates still pending: $($s.RemainingUpdates)
 Performed by: $($s.Operator)   Verified: $($s.VerifiedLocal)
@@ -242,6 +251,133 @@ Performed by: $($s.Operator)   Verified: $($s.VerifiedLocal)
 }
 
 # ------------------------------------------------------------------ rounds
+function Invoke-UpdateRound($s, $round) {
+    $script:RoundFailures = 0
+    $kbs = @(); if ($s.KBs) { $kbs = @($s.KBs) }
+    Step 'Searching Windows Update (this can take a few minutes)...'
+    $updates = Find-Updates $kbs
+    if ($updates.Count -eq 0) {
+        Say '   No applicable updates are pending.' 'Green'
+    } else {
+        $totalMB = 0
+        foreach ($u in $updates) {
+            $totalMB += [double]$u.MaxDownloadSize / 1MB
+            Say ("   + KB{0}  {1}  (~{2:N0} MB)" -f (@($u.KBArticleIDs) -join ',KB'), $u.Title, ([double]$u.MaxDownloadSize / 1MB))
+        }
+        $ids = @($updates | ForEach-Object { $_.Identity.UpdateID })
+        $statusFile = Join-Path $WorkDir 'progress.txt'
+        Set-Content -Path $statusFile -Value 'Starting...' -Encoding UTF8
+
+        # Download + install run in a background PowerShell so this window can show progress.
+        $job = Start-Job -ArgumentList $ids, $statusFile -ScriptBlock {
+            param($ids, $statusFile)
+            $ErrorActionPreference = 'Stop'
+            function St($t) { Set-Content -Path $statusFile -Value $t -Encoding UTF8 }
+            $names = @{ 0 = 'Not started'; 1 = 'In progress'; 2 = 'Succeeded'; 3 = 'Succeeded with errors'; 4 = 'Failed'; 5 = 'Aborted' }
+            $session = New-Object -ComObject Microsoft.Update.Session
+            $session.ClientApplicationID = 'NemesIIS-Remediation-Kit'
+            $searcher = $session.CreateUpdateSearcher()
+            $ups = @()
+            foreach ($id in $ids) {
+                $r = $searcher.Search("UpdateID='$id'")
+                if ($r.Updates.Count -gt 0) { $ups += $r.Updates.Item(0) }
+            }
+            $n = $ups.Count
+            for ($i = 0; $i -lt $n; $i++) {
+                $u = $ups[$i]
+                if (-not $u.EulaAccepted) { $u.AcceptEula() }
+                if (-not $u.IsDownloaded) {
+                    $tag = "{0}/{1}" -f ($i + 1), $n
+                    St ("DOWNLOAD|$tag||" + $u.Title)
+                    $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
+                    $d = $session.CreateUpdateDownloader(); $d.Updates = $c
+                    $aj = $null
+                    try { $aj = $d.BeginDownload($null, $null, $null) } catch { $aj = $null }
+                    if ($aj) {
+                        while (-not $aj.IsCompleted) {
+                            try { St ("DOWNLOAD|$tag|" + $aj.GetProgress().PercentComplete + "|" + $u.Title) } catch { }
+                            Start-Sleep -Seconds 2
+                        }
+                        [void]$d.EndDownload($aj)
+                    } else {
+                        [void]$d.Download()
+                    }
+                }
+            }
+            $out = @()
+            for ($i = 0; $i -lt $n; $i++) {
+                $u = $ups[$i]
+                $tag = "{0}/{1}" -f ($i + 1), $n
+                St ("INSTALL|$tag||" + $u.Title)
+                $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
+                $inst = $session.CreateUpdateInstaller(); $inst.Updates = $c
+                $aj = $null
+                try { $aj = $inst.BeginInstall($null, $null, $null) } catch { $aj = $null }
+                if ($aj) {
+                    while (-not $aj.IsCompleted) {
+                        try { St ("INSTALL|$tag|" + $aj.GetProgress().PercentComplete + "|" + $u.Title) } catch { }
+                        Start-Sleep -Seconds 2
+                    }
+                    $r = $inst.EndInstall($aj).GetUpdateResult(0)
+                } else {
+                    $r = $inst.Install().GetUpdateResult(0)
+                }
+                $out += [pscustomobject]@{ KB = (@($u.KBArticleIDs) -join ','); Title = $u.Title; Result = $names[[int]$r.ResultCode]; Code = ('0x{0:X8}' -f [int]$r.HResult) }
+            }
+            St 'DONE|||'
+            $out
+        }
+
+        Step 'Downloading and installing (download size above; install can take 10-40 minutes)'
+        Say '   Do not close this window. Progress refreshes every few seconds.'
+        $dlDir = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
+        $folderMB = { (Get-ChildItem $dlDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB }
+        $baseMB = & $folderMB
+        $t0 = Get-Date
+        $lastPhase = ''
+        while ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') {
+            $raw = ''
+            try { $raw = (Get-Content $statusFile -Raw -ErrorAction Stop).Trim() } catch { }
+            $parts = @($raw -split '\|', 4) + @('', '', '', '')
+            $phase = $parts[0]; $tag = $parts[1]; $pctTxt = $parts[2]; $title = $parts[3]
+            $el = (Get-Date) - $t0
+            if ($phase -eq 'DOWNLOAD') {
+                if ($pctTxt -ne '') {
+                    $line = "{0:hh\:mm\:ss}  Downloading {1}  {2,3}%  {3}" -f $el, $tag, $pctTxt, $title
+                } else {
+                    $got = [math]::Max(0, (& $folderMB) - $baseMB)
+                    $pct = 0; if ($totalMB -gt 0) { $pct = [math]::Min(99, [int](100 * $got / $totalMB)) }
+                    $line = "{0:hh\:mm\:ss}  Downloading {1}  {2:N0} / ~{3:N0} MB ({4}%)  {5}" -f $el, $tag, $got, $totalMB, $pct, $title
+                }
+            } elseif ($phase -eq 'INSTALL') {
+                $p2 = 'working...'; if ($pctTxt -ne '') { $p2 = ('{0,3}%' -f $pctTxt) }
+                $line = "{0:hh\:mm\:ss}  Installing {1}  {2}  {3}" -f $el, $tag, $p2, $title
+            } else {
+                $line = "{0:hh\:mm\:ss}  Preparing..." -f $el
+            }
+            $key = $phase + $tag
+            if ($key -ne $lastPhase -and $lastPhase) { [Console]::WriteLine() }
+            $lastPhase = $key
+            $w = 119
+            try { $w = $Host.UI.RawUI.WindowSize.Width - 1 } catch { }
+            if ($line.Length -gt $w) { $line = $line.Substring(0, $w) }
+            # [Console] output stays out of the transcript/log, so the log isn't flooded
+            [Console]::Write("`r" + $line.PadRight($w))
+            Start-Sleep -Seconds 3
+        }
+        [Console]::WriteLine()
+        $list = @(Receive-Job $job -ErrorAction Stop | Select-Object @{n='Round';e={$round}}, KB, Title, Result, Code)
+        Remove-Job $job -Force -ErrorAction SilentlyContinue
+        foreach ($r in $list) {
+            $c = 'Green'; if ($r.Result -eq 'Failed' -or $r.Result -eq 'Aborted') { $c = 'Red' }
+            $code = ''; if ($r.Result -ne 'Succeeded') { $code = "  [$($r.Code)]" }
+            Say ("   {0,-22} {1}{2}" -f $r.Result, $r.Title, $code) $c
+        }
+        $s.Updates = @(@($s.Updates) + $list)
+        $script:RoundFailures = @($list | Where-Object { $_.Result -eq 'Failed' -or $_.Result -eq 'Aborted' }).Count
+    }
+}
+
 function Start-Round1 {
     $ec2 = Get-Ec2Identity
     $name = $env:COMPUTERNAME
@@ -256,7 +392,7 @@ function Start-Round1 {
         KBs = $kbs; Before = (Get-MachineInfo); Updates = @(); Error = $null
         RebootApprovedLocal = ''; RebootRequestedUtcTicks = 0; BootAfterLocal = ''; RebootConfirmed = $false
         After = $null; RebootPendingAfter = ''; RemainingUpdates = ''; MissingKbs = @(); VerifiedLocal = ''
-        LogDir = $WorkDir; LogFiles = @($script:TranscriptPath)
+        LogDir = $WorkDir; LogFiles = @($script:TranscriptPath); Round = 1; RemainingTitles = @()
     }
 
     Step "Machine: $name  $($ec2.InstanceId)  $($ec2.Region)"
@@ -265,133 +401,7 @@ function Start-Round1 {
     else { Say  "   Scope           : all pending Security and Critical updates" }
     Save-State $s
 
-    try {
-        Step 'Searching Windows Update (this can take a few minutes)...'
-        $updates = Find-Updates $kbs
-        if ($updates.Count -eq 0) {
-            Say '   No applicable updates are pending.' 'Green'
-        } else {
-            $totalMB = 0
-            foreach ($u in $updates) {
-                $totalMB += [double]$u.MaxDownloadSize / 1MB
-                Say ("   + KB{0}  {1}  (~{2:N0} MB)" -f (@($u.KBArticleIDs) -join ',KB'), $u.Title, ([double]$u.MaxDownloadSize / 1MB))
-            }
-            $ids = @($updates | ForEach-Object { $_.Identity.UpdateID })
-            $statusFile = Join-Path $WorkDir 'progress.txt'
-            Set-Content -Path $statusFile -Value 'Starting...' -Encoding UTF8
-
-            # Download + install run in a background PowerShell so this window can show progress.
-            $job = Start-Job -ArgumentList $ids, $statusFile -ScriptBlock {
-                param($ids, $statusFile)
-                $ErrorActionPreference = 'Stop'
-                function St($t) { Set-Content -Path $statusFile -Value $t -Encoding UTF8 }
-                $names = @{ 0 = 'Not started'; 1 = 'In progress'; 2 = 'Succeeded'; 3 = 'Succeeded with errors'; 4 = 'Failed'; 5 = 'Aborted' }
-                $session = New-Object -ComObject Microsoft.Update.Session
-                $session.ClientApplicationID = 'NemesIIS-Remediation-Kit'
-                $searcher = $session.CreateUpdateSearcher()
-                $ups = @()
-                foreach ($id in $ids) {
-                    $r = $searcher.Search("UpdateID='$id'")
-                    if ($r.Updates.Count -gt 0) { $ups += $r.Updates.Item(0) }
-                }
-                $n = $ups.Count
-                for ($i = 0; $i -lt $n; $i++) {
-                    $u = $ups[$i]
-                    if (-not $u.EulaAccepted) { $u.AcceptEula() }
-                    if (-not $u.IsDownloaded) {
-                        $tag = "{0}/{1}" -f ($i + 1), $n
-                        St ("DOWNLOAD|$tag||" + $u.Title)
-                        $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
-                        $d = $session.CreateUpdateDownloader(); $d.Updates = $c
-                        $aj = $null
-                        try { $aj = $d.BeginDownload($null, $null, $null) } catch { $aj = $null }
-                        if ($aj) {
-                            while (-not $aj.IsCompleted) {
-                                try { St ("DOWNLOAD|$tag|" + $aj.GetProgress().PercentComplete + "|" + $u.Title) } catch { }
-                                Start-Sleep -Seconds 2
-                            }
-                            [void]$d.EndDownload($aj)
-                        } else {
-                            [void]$d.Download()
-                        }
-                    }
-                }
-                $out = @()
-                for ($i = 0; $i -lt $n; $i++) {
-                    $u = $ups[$i]
-                    $tag = "{0}/{1}" -f ($i + 1), $n
-                    St ("INSTALL|$tag||" + $u.Title)
-                    $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
-                    $inst = $session.CreateUpdateInstaller(); $inst.Updates = $c
-                    $aj = $null
-                    try { $aj = $inst.BeginInstall($null, $null, $null) } catch { $aj = $null }
-                    if ($aj) {
-                        while (-not $aj.IsCompleted) {
-                            try { St ("INSTALL|$tag|" + $aj.GetProgress().PercentComplete + "|" + $u.Title) } catch { }
-                            Start-Sleep -Seconds 2
-                        }
-                        $r = $inst.EndInstall($aj).GetUpdateResult(0)
-                    } else {
-                        $r = $inst.Install().GetUpdateResult(0)
-                    }
-                    $out += [pscustomobject]@{ KB = (@($u.KBArticleIDs) -join ','); Title = $u.Title; Result = $names[[int]$r.ResultCode] }
-                }
-                St 'DONE|||'
-                $out
-            }
-
-            Step 'Downloading and installing (download size above; install can take 10-40 minutes)'
-            Say '   Do not close this window. Progress refreshes every few seconds.'
-            $dlDir = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
-            $folderMB = { (Get-ChildItem $dlDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB }
-            $baseMB = & $folderMB
-            $t0 = Get-Date
-            $lastPhase = ''
-            while ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') {
-                $raw = ''
-                try { $raw = (Get-Content $statusFile -Raw -ErrorAction Stop).Trim() } catch { }
-                $parts = @($raw -split '\|', 4) + @('', '', '', '')
-                $phase = $parts[0]; $tag = $parts[1]; $pctTxt = $parts[2]; $title = $parts[3]
-                $el = (Get-Date) - $t0
-                if ($phase -eq 'DOWNLOAD') {
-                    if ($pctTxt -ne '') {
-                        $line = "{0:hh\:mm\:ss}  Downloading {1}  {2,3}%  {3}" -f $el, $tag, $pctTxt, $title
-                    } else {
-                        $got = [math]::Max(0, (& $folderMB) - $baseMB)
-                        $pct = 0; if ($totalMB -gt 0) { $pct = [math]::Min(99, [int](100 * $got / $totalMB)) }
-                        $line = "{0:hh\:mm\:ss}  Downloading {1}  {2:N0} / ~{3:N0} MB ({4}%)  {5}" -f $el, $tag, $got, $totalMB, $pct, $title
-                    }
-                } elseif ($phase -eq 'INSTALL') {
-                    $p2 = 'working...'; if ($pctTxt -ne '') { $p2 = ('{0,3}%' -f $pctTxt) }
-                    $line = "{0:hh\:mm\:ss}  Installing {1}  {2}  {3}" -f $el, $tag, $p2, $title
-                } else {
-                    $line = "{0:hh\:mm\:ss}  Preparing..." -f $el
-                }
-                $key = $phase + $tag
-                if ($key -ne $lastPhase -and $lastPhase) { [Console]::WriteLine() }
-                $lastPhase = $key
-                $w = 119
-                try { $w = $Host.UI.RawUI.WindowSize.Width - 1 } catch { }
-                if ($line.Length -gt $w) { $line = $line.Substring(0, $w) }
-                # [Console] output stays out of the transcript/log, so the log isn't flooded
-                [Console]::Write("`r" + $line.PadRight($w))
-                Start-Sleep -Seconds 3
-            }
-            [Console]::WriteLine()
-            $list = @(Receive-Job $job -ErrorAction Stop | Select-Object KB, Title, Result)
-            Remove-Job $job -Force -ErrorAction SilentlyContinue
-            foreach ($r in $list) {
-                $c = 'Green'; if ($r.Result -eq 'Failed' -or $r.Result -eq 'Aborted') { $c = 'Red' }
-                Say ("   {0,-22} {1}" -f $r.Result, $r.Title) $c
-            }
-            $s.Updates = $list
-            if (@($list | Where-Object { $_.Result -eq 'Failed' -or $_.Result -eq 'Aborted' }).Count -gt 0) {
-                $s.Error = 'one or more updates failed to install (see table)'
-            }
-        }
-    } catch {
-        $s.Error = $_.Exception.Message
-    }
+    try { Invoke-UpdateRound $s 1 } catch { $s.Error = $_.Exception.Message }
 
     if ($s.Error) {
         Save-State $s
@@ -408,6 +418,10 @@ function Start-Round1 {
 
 function Ask-Reboot($s) {
     Step 'Reboot'
+    if ($script:RoundFailures -gt 0) {
+        Say "   $($script:RoundFailures) update(s) failed. That is often because Windows needs a reboot first." 'Yellow'
+        Say '   After the reboot the kit will offer to install them again.' 'Yellow'
+    }
     Say '   A reboot is MANDATORY to complete the NemesIIS remediation.' 'Yellow'
     Say '   Save your work and make sure nobody else is using this machine.'
     if (-not (Ask-YesNo '   Reboot this machine now?')) {
@@ -453,7 +467,9 @@ function Start-Round2($s) {
     $s.RebootPendingAfter = [string](Test-RebootPending)
     try {
         $kbs = @(); if ($s.KBs) { $kbs = @($s.KBs) }
-        $s.RemainingUpdates = (Find-Updates $kbs).Count
+        $rem = Find-Updates $kbs
+        $s.RemainingUpdates = $rem.Count
+        $s.RemainingTitles = @($rem | ForEach-Object { $_.Title })
         if ($kbs.Count -gt 0) {
             $have = Get-InstalledKbs
             $s.MissingKbs = @($kbs | Where-Object { $have -notcontains $_ } | ForEach-Object { "KB$_" })
@@ -462,6 +478,29 @@ function Start-Round2($s) {
         $s.RemainingUpdates = "unknown ($($_.Exception.Message))"
     }
     $s.VerifiedLocal = Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+
+    if (($s.RemainingUpdates -is [int]) -and $s.RemainingUpdates -gt 0 -and [int]$s.Round -lt 4) {
+        Say ("   Reboot confirmed: {0}. {1} update(s) still pending:" -f $s.RebootConfirmed, $s.RemainingUpdates) 'Yellow'
+        @($s.RemainingTitles) | ForEach-Object { Say "     - $_" }
+        if (Ask-YesNo '   Install them now? (another reboot will be needed)') {
+            $s.Round = [int]$s.Round + 1
+            $s.Phase = 'Installing'
+            Save-State $s
+            try { Invoke-UpdateRound $s $s.Round } catch { $s.Error = $_.Exception.Message }
+            if ($s.Error) {
+                Save-State $s
+                $p = Write-Report $s
+                Say "`nFAILED: $($s.Error)" 'Red'
+                Say "Report: $($p -join ' | ')"
+                Remove-Item $StateFile -Force -ErrorAction SilentlyContinue
+                Pause-Exit 1
+            }
+            $s.Phase = 'Installed'
+            Save-State $s
+            Ask-Reboot $s
+        }
+    }
     $s.Phase = 'Done'
     Save-State $s
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -500,6 +539,9 @@ try { $state = Load-State } catch { $state = $null }
 if ($state) {
     if (-not ($state.PSObject.Properties.Name -contains 'LogFiles')) { $state | Add-Member -NotePropertyName LogFiles -NotePropertyValue @() }
     $state.LogFiles = @(@($state.LogFiles) + $script:TranscriptPath)
+    foreach ($pn in @('Round', 'RemainingTitles')) {
+        if (-not ($state.PSObject.Properties.Name -contains $pn)) { $state | Add-Member -NotePropertyName $pn -NotePropertyValue $(if ($pn -eq 'Round') { 1 } else { @() }) }
+    }
 }
 
 if ($state -and $state.Phase -eq 'RebootRequested') {
