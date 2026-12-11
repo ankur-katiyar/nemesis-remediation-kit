@@ -24,10 +24,10 @@ Reference: [Microsoft Security Update Guide – CVE-2026-142748](https://msrc.mi
 Open a **Command Prompt** on the machine (no admin needed to start) and paste:
 
 ```bat
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $u='https://raw.githubusercontent.com/ankur-katiyar/nemesis-remediation-kit/038f97d5c610380c4f1cfe864070d94d9acbe1d1/release/NemesIIS-Remediation-Kit.zip'; $h='CB07DD5B5D6D9AAF72810DD7C537D9C0640BDD49BEE7C859E26DE6D48892DDC0'; $d=Join-Path ([Environment]::GetFolderPath('Desktop')) 'NemesIIS-Kit'; $z=Join-Path $env:TEMP 'NemesIIS-Remediation-Kit.zip'; Write-Host 'Downloading kit...'; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $z; if ((Get-FileHash $z -Algorithm SHA256).Hash -ne $h) { throw 'Checksum mismatch - not running the download.' }; if (Test-Path $d) { Remove-Item $d -Recurse -Force }; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($z, $d); Get-ChildItem $d -Recurse | Unblock-File; Write-Host ('Kit saved to ' + $d); Start-Process -FilePath (Join-Path $d 'NemesIIS-Remediation-Kit\Patch-NemesIIS.cmd') -Verb RunAs"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $u='https://raw.githubusercontent.com/ankur-katiyar/nemesis-remediation-kit/b4af08c5ace90f87061fe4ea67c5707e9287df4b/release/NemesIIS-Remediation-Kit.zip'; $h='8D942418FFE292AF0ABBABDDDC1BF4FCC52715B5FA9F7DE980724D30792654D6'; $d=Join-Path ([Environment]::GetFolderPath('Desktop')) 'NemesIIS-Kit'; $z=Join-Path $env:TEMP 'NemesIIS-Remediation-Kit.zip'; Write-Host 'Downloading kit...'; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $z; if ((Get-FileHash $z -Algorithm SHA256).Hash -ne $h) { throw 'Checksum mismatch - not running the download.' }; if (Test-Path $d) { Remove-Item $d -Recurse -Force }; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($z, $d); Get-ChildItem $d -Recurse | Unblock-File; Write-Host ('Kit saved to ' + $d); Start-Process -FilePath (Join-Path $d 'NemesIIS-Remediation-Kit\Patch-NemesIIS.cmd') -Verb RunAs"
 ```
 
-The command downloads the v1.2 kit pinned to a fixed commit, **checks its SHA-256 checksum**, extracts it to
+The command downloads the v1.3 kit pinned to a fixed commit, **checks its SHA-256 checksum**, extracts it to
 `Desktop\NemesIIS-Kit` and starts it. Click **Yes** on the administrator prompt.
 
 ## Manual use
@@ -45,9 +45,10 @@ Download [`release/NemesIIS-Remediation-Kit.zip`](release/NemesIIS-Remediation-K
 
 - **Logs and state** are kept in `C:\ProgramData\NemesIIS-Remediation`.
 - **Resuming after reboot:** a one-time logon task (`NemesIIS-Remediation-Resume`) runs verification after the reboot and then removes itself.
-- **"Updates still pending":** some updates only show up after a first reboot. Run the kit again for another round.
+- **Failed or extra updates:** some updates fail until Windows has rebooted, and some only appear after a reboot. After the reboot, the kit lists what is still pending and offers to install it (up to 4 rounds). Each failure is recorded with its error code.
+- **Windows Recovery Environment (WinRE) updates** often fail because of a too-small recovery partition. That doesn't block a COMPLETE status, because it's unrelated to NemesIIS. The report still notes it.
 - `files/extras/` holds standalone scripts: inventory, install, verify, and offline `.msu` install.
 
-SHA-256 of `release/NemesIIS-Remediation-Kit.zip` (v1.2): `CB07DD5B5D6D9AAF72810DD7C537D9C0640BDD49BEE7C859E26DE6D48892DDC0`
+SHA-256 of `release/NemesIIS-Remediation-Kit.zip` (v1.3): `8D942418FFE292AF0ABBABDDDC1BF4FCC52715B5FA9F7DE980724D30792654D6`
 
 Provided as-is, without warranty. Test on a non-critical machine first.
