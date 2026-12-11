@@ -23,10 +23,10 @@ Reference: [Microsoft Security Update Guide – CVE-2026-142748](https://msrc.mi
 Open a **Command Prompt** on the machine (no admin needed to start) and paste:
 
 ```bat
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $u='https://raw.githubusercontent.com/ankur-katiyar/nemesis-remediation-kit/v1.0/release/NemesIIS-Remediation-Kit.zip'; $h='7AC97095484C94A27C445A39DD439CFC71E2F9AEFC48FDB23D6B3C8A68FF4359'; $d=Join-Path ([Environment]::GetFolderPath('Desktop')) 'NemesIIS-Kit'; $z=Join-Path $env:TEMP 'NemesIIS-Remediation-Kit.zip'; Write-Host 'Downloading kit...'; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $z; if ((Get-FileHash $z -Algorithm SHA256).Hash -ne $h) { throw 'Checksum mismatch - not running the download.' }; if (Test-Path $d) { Remove-Item $d -Recurse -Force }; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($z, $d); Get-ChildItem $d -Recurse | Unblock-File; Write-Host ('Kit saved to ' + $d); Start-Process -FilePath (Join-Path $d 'NemesIIS-Remediation-Kit\Patch-NemesIIS.cmd') -Verb RunAs"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; $u='https://raw.githubusercontent.com/ankur-katiyar/nemesis-remediation-kit/bcce8451c1a5c16b59034fcfeda59e739b4dccc1/release/NemesIIS-Remediation-Kit.zip'; $h='7AC97095484C94A27C445A39DD439CFC71E2F9AEFC48FDB23D6B3C8A68FF4359'; $d=Join-Path ([Environment]::GetFolderPath('Desktop')) 'NemesIIS-Kit'; $z=Join-Path $env:TEMP 'NemesIIS-Remediation-Kit.zip'; Write-Host 'Downloading kit...'; Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile $z; if ((Get-FileHash $z -Algorithm SHA256).Hash -ne $h) { throw 'Checksum mismatch - not running the download.' }; if (Test-Path $d) { Remove-Item $d -Recurse -Force }; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($z, $d); Get-ChildItem $d -Recurse | Unblock-File; Write-Host ('Kit saved to ' + $d); Start-Process -FilePath (Join-Path $d 'NemesIIS-Remediation-Kit\Patch-NemesIIS.cmd') -Verb RunAs"
 ```
 
-The command downloads the kit pinned at tag `v1.0`, **checks its SHA-256 checksum**, extracts it to
+The command downloads the v1.0 kit pinned to a fixed commit, **checks its SHA-256 checksum**, extracts it to
 `Desktop\NemesIIS-Kit` and starts it. Click **Yes** on the administrator prompt.
 
 ## Manual use
