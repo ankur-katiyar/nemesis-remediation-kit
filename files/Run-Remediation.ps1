@@ -12,7 +12,7 @@
 param([switch]$Resume)
 
 $ErrorActionPreference = 'Stop'
-$KitVersion = '1.0'
+$KitVersion = '1.1'
 $Cve        = 'CVE-2026-142748 (NemesIIS) - .NET Framework / ASP.NET remote code execution'
 $MsrcUrl    = 'https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748'
 $WorkDir    = Join-Path $env:ProgramData 'NemesIIS-Remediation'
@@ -254,26 +254,89 @@ function Start-Round1 {
         if ($updates.Count -eq 0) {
             Say '   No applicable updates are pending.' 'Green'
         } else {
-            $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+            $totalMB = 0
             foreach ($u in $updates) {
-                if (-not $u.EulaAccepted) { $u.AcceptEula() }
-                [void]$coll.Add($u)
-                Say ("   + KB{0}  {1}" -f (@($u.KBArticleIDs) -join ',KB'), $u.Title)
+                $totalMB += [double]$u.MaxDownloadSize / 1MB
+                Say ("   + KB{0}  {1}  (~{2:N0} MB)" -f (@($u.KBArticleIDs) -join ',KB'), $u.Title, ([double]$u.MaxDownloadSize / 1MB))
             }
-            $session = New-Object -ComObject Microsoft.Update.Session
-            Step "Downloading $($coll.Count) update(s)..."
-            $dl = $session.CreateUpdateDownloader(); $dl.Updates = $coll; [void]$dl.Download()
-            Step 'Installing (can take 10-40 minutes; do not close this window)...'
-            $inst = $session.CreateUpdateInstaller(); $inst.Updates = $coll
-            $res = $inst.Install()
-            $names = @{ 0 = 'Not started'; 1 = 'In progress'; 2 = 'Succeeded'; 3 = 'Succeeded with errors'; 4 = 'Failed'; 5 = 'Aborted' }
-            $list = @()
-            for ($i = 0; $i -lt $coll.Count; $i++) {
-                $r = $res.GetUpdateResult($i)
-                $u = $coll.Item($i)
-                $list += [pscustomobject]@{ KB = (@($u.KBArticleIDs) -join ','); Title = $u.Title; Result = $names[[int]$r.ResultCode] }
-                $c = 'Green'; if ([int]$r.ResultCode -ge 4) { $c = 'Red' }
-                Say ("   {0,-22} {1}" -f $names[[int]$r.ResultCode], $u.Title) $c
+            $ids = @($updates | ForEach-Object { $_.Identity.UpdateID })
+            $statusFile = Join-Path $WorkDir 'progress.txt'
+            Set-Content -Path $statusFile -Value 'Starting...' -Encoding UTF8
+
+            # Download + install run in a background PowerShell so this window can show progress.
+            $job = Start-Job -ArgumentList $ids, $statusFile -ScriptBlock {
+                param($ids, $statusFile)
+                $ErrorActionPreference = 'Stop'
+                function St($t) { Set-Content -Path $statusFile -Value $t -Encoding UTF8 }
+                $names = @{ 0 = 'Not started'; 1 = 'In progress'; 2 = 'Succeeded'; 3 = 'Succeeded with errors'; 4 = 'Failed'; 5 = 'Aborted' }
+                $session = New-Object -ComObject Microsoft.Update.Session
+                $session.ClientApplicationID = 'NemesIIS-Remediation-Kit'
+                $searcher = $session.CreateUpdateSearcher()
+                $ups = @()
+                foreach ($id in $ids) {
+                    $r = $searcher.Search("UpdateID='$id'")
+                    if ($r.Updates.Count -gt 0) { $ups += $r.Updates.Item(0) }
+                }
+                $n = $ups.Count
+                for ($i = 0; $i -lt $n; $i++) {
+                    $u = $ups[$i]
+                    if (-not $u.EulaAccepted) { $u.AcceptEula() }
+                    if (-not $u.IsDownloaded) {
+                        St ("DOWNLOAD|{0}/{1}|{2}" -f ($i + 1), $n, $u.Title)
+                        $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
+                        $d = $session.CreateUpdateDownloader(); $d.Updates = $c; [void]$d.Download()
+                    }
+                }
+                $out = @()
+                for ($i = 0; $i -lt $n; $i++) {
+                    $u = $ups[$i]
+                    St ("INSTALL|{0}/{1}|{2}" -f ($i + 1), $n, $u.Title)
+                    $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
+                    $inst = $session.CreateUpdateInstaller(); $inst.Updates = $c
+                    $r = $inst.Install()
+                    $out += [pscustomobject]@{ KB = (@($u.KBArticleIDs) -join ','); Title = $u.Title; Result = $names[[int]$r.ResultCode] }
+                }
+                St 'DONE||'
+                $out
+            }
+
+            Step 'Downloading and installing (download size above; install can take 10-40 minutes)'
+            Say '   Do not close this window. Progress refreshes every 5 seconds.'
+            $dlDir = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
+            $folderMB = { (Get-ChildItem $dlDir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB }
+            $baseMB = & $folderMB
+            $t0 = Get-Date
+            $lastPhase = ''
+            while ($job.State -eq 'Running' -or $job.State -eq 'NotStarted') {
+                $raw = ''
+                try { $raw = (Get-Content $statusFile -Raw -ErrorAction Stop).Trim() } catch { }
+                $parts = $raw -split '\|', 3
+                $phase = $parts[0]
+                $el = (Get-Date) - $t0
+                $line = ''
+                if ($phase -eq 'DOWNLOAD') {
+                    $got = [math]::Max(0, (& $folderMB) - $baseMB)
+                    $pct = 0; if ($totalMB -gt 0) { $pct = [math]::Min(99, [int](100 * $got / $totalMB)) }
+                    $line = "{0:hh\:mm\:ss}  Downloading {1}  {2:N0} / ~{3:N0} MB ({4}%)  {5}" -f $el, $parts[1], $got, $totalMB, $pct, $parts[2]
+                } elseif ($phase -eq 'INSTALL') {
+                    $line = "{0:hh\:mm\:ss}  Installing {1}  {2}" -f $el, $parts[1], $parts[2]
+                } else {
+                    $line = "{0:hh\:mm\:ss}  Preparing..." -f $el
+                }
+                if ($phase -ne $lastPhase -and $lastPhase) { Write-Host '' }
+                $lastPhase = $phase
+                $w = 119
+                try { $w = $Host.UI.RawUI.WindowSize.Width - 1 } catch { }
+                if ($line.Length -gt $w) { $line = $line.Substring(0, $w) }
+                Write-Host ("`r" + $line.PadRight($w)) -NoNewline -ForegroundColor Gray
+                Start-Sleep -Seconds 5
+            }
+            Write-Host ''
+            $list = @(Receive-Job $job -ErrorAction Stop | Select-Object KB, Title, Result)
+            Remove-Job $job -Force -ErrorAction SilentlyContinue
+            foreach ($r in $list) {
+                $c = 'Green'; if ($r.Result -eq 'Failed' -or $r.Result -eq 'Aborted') { $c = 'Red' }
+                Say ("   {0,-22} {1}" -f $r.Result, $r.Title) $c
             }
             $s.Updates = $list
             if (@($list | Where-Object { $_.Result -eq 'Failed' -or $_.Result -eq 'Aborted' }).Count -gt 0) {
